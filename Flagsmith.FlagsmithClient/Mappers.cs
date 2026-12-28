@@ -26,6 +26,11 @@ namespace Flagsmith
         private const string UnusedKey = "";
 
         /// <summary>
+        /// Condition properties resolvable without an identity.
+        /// </summary>
+        private static readonly string[] IdentityFreePropertyPrefixes = { "$.environment.", "$.environment[", "$.flags.", "$.flags[" };
+
+        /// <summary>
         /// Parse the environment document into an EvaluationContext object
         /// </summary>
         public static EvaluationContext<SegmentMetadata, FeatureMetadata> MapEnvironmentDocumentToContext(
@@ -97,6 +102,28 @@ namespace Flagsmith
             return context;
         }
 
+        /// <summary>
+        /// Copies an evaluation context for flags served without an identity, keeping only the segments that
+        /// read neither identity nor traits
+        /// </summary>
+        public static EvaluationContext<SegmentMetadata, FeatureMetadata> MapContextToEnvironmentFlagsContext(
+            EvaluationContext<SegmentMetadata, FeatureMetadata> context)
+        {
+            context = context.Clone();
+            context.Segments = context.Segments?
+                .Where(segment => IsIdentityFree(segment.Value.Rules))
+                .ToDictionary(segment => segment.Key, segment => segment.Value);
+            return context;
+        }
+
+        private static bool IsIdentityFree(IEnumerable<SegmentRule> rules)
+        {
+            return (rules ?? Enumerable.Empty<SegmentRule>()).All(rule =>
+                (rule.Conditions ?? Enumerable.Empty<Condition>()).All(condition =>
+                    IdentityFreePropertyPrefixes.Any(prefix => condition.Property?.StartsWith(prefix) ?? false)) &&
+                IsIdentityFree(rule.Rules));
+        }
+
         private static SegmentRule[] MapEnvironmentDocumentRulesToContextRules(List<SegmentRuleModel> srcRules)
         {
             return srcRules.Select(srcRule => new SegmentRule
@@ -130,7 +157,11 @@ namespace Flagsmith
                     Enabled = featureState.Enabled,
                     Value = featureState.Value,
                     Priority = featureState.FeatureSegment?.Priority,
-                    Metadata = new FeatureMetadata { Id = featureState.Feature.Id },
+                    Metadata = new FeatureMetadata
+                    {
+                        Id = featureState.Feature.Id,
+                        Experiment = MapExperiment(featureState.Metadata?.Experiment),
+                    },
                     Variants = Array.Empty<FeatureValue>(),
                 };
 
@@ -144,6 +175,7 @@ namespace Flagsmith
                     feature.Variants = featureState.MultivariateFeatureStateValues
                         .Select(mv => new FeatureValue
                         {
+                            Key = mv.MultivariateFeatureOption.Key,
                             Value = mv.MultivariateFeatureOption.Value,
                             Weight = mv.PercentageAllocation,
                             Priority = mv.Id != 0 ? mv.Id : Array.IndexOf(sortedUUIDs, mv.MvFsValueUUID),
@@ -155,6 +187,11 @@ namespace Flagsmith
             }
 
             return featureContexts;
+        }
+
+        private static ExperimentMetadata MapExperiment(FeatureStateExperimentModel experiment)
+        {
+            return experiment == null ? null : new ExperimentMetadata(experiment.Id, experiment.Name, experiment.InExperiment);
         }
 
         private static Dictionary<string, SegmentContext<SegmentMetadata, FeatureMetadata>> MapIdentityOverridesToSegments(
